@@ -9,6 +9,9 @@ import {
 import axios from 'axios';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import AddressForm from './components/AddressForm';
+import { EMPTY_ADDRESS, cleanAddress, validateAddress, formatAddress } from './lib/address';
+import { downloadShippingSlip, printShippingSlip } from './lib/shippingSlip';
 
 // --- Axios Confi ---
 axios.defaults.baseURL = import.meta.env.VITE_API_BASE_URL || '';
@@ -689,7 +692,9 @@ function ProductDetailView({ product, addToCart, setView, categories = [] }) {
 }
 
 function CartView({ cart, setView, subtotal, shipCost, grandTotal, delivery, remove, clearCart, updateQty }) {
-  const [formData, setFormData] = useState({ name: '', phone: '', email: '', doorNo: '', street1: '', street2: '', pincode: '' });
+  const [formData, setFormData] = useState(EMPTY_ADDRESS);
+  const [touched, setTouched] = useState({});
+  const addressErrors = validateAddress(formData);
   const [isOrdering, setIsOrdering] = useState(false);
   const [promoCode, setPromoCode] = useState('');
   const [discount, setDiscount] = useState(null);
@@ -732,15 +737,18 @@ function CartView({ cart, setView, subtotal, shipCost, grandTotal, delivery, rem
   };
 
   const handleCheckout = async () => {
-    if (!formData.name || !formData.phone || !formData.email || !formData.doorNo || !formData.street1 || !formData.pincode) {
-      alert("Please fill all required shipping fields.");
+    const fields = Object.keys(EMPTY_ADDRESS);
+    const firstError = fields.find(k => addressErrors[k]);
+    if (firstError) {
+      setTouched(Object.fromEntries(fields.map(k => [k, true])));
+      document.getElementById(`addr-${firstError}`)?.focus();
       return;
     }
     setIsOrdering(true);
     try {
-      const fullAddress = `${formData.doorNo}, ${formData.street1}, ${formData.street2 ? formData.street2 + ', ' : ''}${formData.pincode}`;
+      const customer = cleanAddress(formData);
       const orderData = {
-        customer: { ...formData, address: fullAddress },
+        customer: { ...customer, address: formatAddress(customer) },
         items: cart,
         subtotal,
         shipCost,
@@ -767,9 +775,12 @@ function CartView({ cart, setView, subtotal, shipCost, grandTotal, delivery, rem
           setView('success');
         },
         prefill: {
-          name: formData.name,
-          contact: formData.phone
+          name: customer.name,
+          email: customer.email,
+          contact: `+91${customer.phone}`
         },
+        // Closing the payment window lets the customer correct the address and try again
+        modal: { ondismiss: () => setIsOrdering(false) },
         theme: { color: "#DA3A36" }
       };
 
@@ -824,19 +835,13 @@ function CartView({ cart, setView, subtotal, shipCost, grandTotal, delivery, rem
       <div className="space-y-10">
         <div className="bg-white p-10 rounded-[3rem] shadow-2xl border border-[#DA3A36]/10 space-y-10 relative">
           <h3 className="font-serif text-3xl italic text-[#DA3A36]">Guest Checkout</h3>
-          <div className="space-y-4">
-            <input placeholder="Full Name" className="w-full p-4 rounded-2xl bg-[#F4E6C5]/20 border border-[#FED3C7] outline-none" value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} />
-            <div className="grid md:grid-cols-2 gap-4">
-              <input placeholder="Phone" className="w-full p-4 rounded-2xl bg-[#F4E6C5]/20 border border-[#FED3C7] outline-none" value={formData.phone} onChange={e => setFormData({ ...formData, phone: e.target.value })} />
-              <input placeholder="Email" className="w-full p-4 rounded-2xl bg-[#F4E6C5]/20 border border-[#FED3C7] outline-none" value={formData.email} onChange={e => setFormData({ ...formData, email: e.target.value })} />
-            </div>
-            <div className="grid grid-cols-3 gap-4">
-              <input placeholder="Door No" className="w-full p-4 rounded-2xl bg-[#F4E6C5]/20 border border-[#FED3C7] outline-none" value={formData.doorNo} onChange={e => setFormData({ ...formData, doorNo: e.target.value })} />
-              <input placeholder="Pin Code" className="w-full p-4 rounded-2xl bg-[#F4E6C5]/20 border border-[#FED3C7] outline-none" value={formData.pincode} onChange={e => setFormData({ ...formData, pincode: e.target.value })} />
-            </div>
-            <input placeholder="Street 1 / Area" className="w-full p-4 rounded-2xl bg-[#F4E6C5]/20 border border-[#FED3C7] outline-none" value={formData.street1} onChange={e => setFormData({ ...formData, street1: e.target.value })} />
-            <input placeholder="Street 2 (Optional)" className="w-full p-4 rounded-2xl bg-[#F4E6C5]/20 border border-[#FED3C7] outline-none" value={formData.street2} onChange={e => setFormData({ ...formData, street2: e.target.value })} />
-          </div>
+          <AddressForm
+            value={formData}
+            onChange={setFormData}
+            errors={addressErrors}
+            touched={touched}
+            onBlur={k => setTouched(t => ({ ...t, [k]: true }))}
+          />
 
           <div className="space-y-4 pt-8 border-t border-[#DA3A36]/10">
             {/* Promo Code Input */}
@@ -877,7 +882,7 @@ function CartView({ cart, setView, subtotal, shipCost, grandTotal, delivery, rem
 
           <button
             onClick={handleCheckout}
-            disabled={!formData.name || !formData.phone || !formData.email || !formData.doorNo || !formData.street1 || !formData.pincode || isOrdering}
+            disabled={isOrdering}
             className="w-full bg-[#DA3A36] text-white py-6 rounded-[2rem] font-bold uppercase shadow-2xl disabled:opacity-30 border-2 border-[#F6D55F] transition-all"
           >
             {isOrdering ? 'Processing...' : 'Complete via Razorpay'}
@@ -1024,247 +1029,12 @@ function AdminPanel({ products, flashnews, media, faqs, delivery, reloadData, of
     }
   };
 
-  const downloadPDF = (order) => {
-    const doc = new jsPDF();
-    const pageW = doc.internal.pageSize.getWidth();
-    const margin = 10;
-    const boxW = (pageW - margin * 3) / 2; // Two boxes side by side
-    const boxH = 70;
-    const boxY = 40;
-
-    // ─── Header ───
-    doc.setFillColor(218, 58, 54);
-    doc.rect(0, 0, pageW, 30, 'F');
-    doc.setFontSize(20);
-    doc.setTextColor(255, 255, 255);
-    doc.setFont(undefined, 'bold');
-    doc.text("SHIPPING LABEL", pageW / 2, 14, { align: "center" });
-    doc.setFontSize(10);
-    doc.setFont(undefined, 'normal');
-    doc.text(`Order #${order.id}  |  ${new Date(order.created_at || Date.now()).toLocaleDateString()}`, pageW / 2, 24, { align: "center" });
-
-    // ─── FROM Box (Left) ───
-    const fromX = margin;
-    doc.setDrawColor(218, 58, 54);
-    doc.setLineWidth(1.5);
-    doc.roundedRect(fromX, boxY, boxW, boxH, 3, 3, 'S');
-
-    // FROM label badge
-    doc.setFillColor(218, 58, 54);
-    doc.roundedRect(fromX + 5, boxY - 5, 30, 10, 2, 2, 'F');
-    doc.setFontSize(9);
-    doc.setTextColor(255, 255, 255);
-    doc.setFont(undefined, 'bold');
-    doc.text("FROM", fromX + 20, boxY + 2, { align: "center" });
-
-    // FROM address content
-    doc.setTextColor(0, 0, 0);
-    doc.setFontSize(14);
-    doc.setFont(undefined, 'bold');
-    doc.text("LUVBEES", fromX + 8, boxY + 18);
-
-    doc.setFontSize(10);
-    doc.setFont(undefined, 'normal');
-    doc.text("GOVIND HEALTH AND WELLNESS", fromX + 8, boxY + 26);
-    doc.text("CHENNAI", fromX + 8, boxY + 33);
-
-    doc.setFont(undefined, 'bold');
-    doc.setFontSize(11);
-    doc.text("+918148191809", fromX + 8, boxY + 44);
-    doc.setFont(undefined, 'normal');
-    doc.setFontSize(10);
-
-    // ─── TO Box (Right) ───
-    const toX = margin * 2 + boxW;
-    doc.setDrawColor(218, 58, 54);
-    doc.setLineWidth(1.5);
-    doc.roundedRect(toX, boxY, boxW, boxH, 3, 3, 'S');
-
-    // TO label badge
-    doc.setFillColor(218, 58, 54);
-    doc.roundedRect(toX + 5, boxY - 5, 20, 10, 2, 2, 'F');
-    doc.setFontSize(9);
-    doc.setTextColor(255, 255, 255);
-    doc.setFont(undefined, 'bold');
-    doc.text("TO", toX + 15, boxY + 2, { align: "center" });
-
-    // TO address content
-    doc.setTextColor(0, 0, 0);
-    doc.setFontSize(14);
-    doc.setFont(undefined, 'bold');
-    doc.text(order.customer?.name || 'N/A', toX + 8, boxY + 18);
-
-    doc.setFontSize(10);
-    doc.setFont(undefined, 'normal');
-
-    // Build TO address from individual fields or fallback to combined address
-    const cust = order.customer || {};
-    const toAddrLines = [];
-    if (cust.doorNo) toAddrLines.push(`${cust.doorNo}, ${cust.street1 || ''}`);
-    else if (cust.address) {
-      // Split address into lines for readability (max ~40 chars per line)
-      const addr = cust.address;
-      const words = addr.split(', ');
-      let currentLine = '';
-      words.forEach(word => {
-        if ((currentLine + word).length > 40) {
-          toAddrLines.push(currentLine.trim().replace(/,\s*$/, ''));
-          currentLine = word + ', ';
-        } else {
-          currentLine += word + ', ';
-        }
-      });
-      if (currentLine.trim()) toAddrLines.push(currentLine.trim().replace(/,\s*$/, ''));
-    }
-    if (cust.street2) toAddrLines.push(cust.street2);
-    if (cust.pincode && !toAddrLines.some(l => l.includes(cust.pincode))) toAddrLines.push(`PIN: ${cust.pincode}`);
-
-    let toLineY = boxY + 26;
-    toAddrLines.forEach(line => {
-      doc.text(line, toX + 8, toLineY);
-      toLineY += 6;
-    });
-
-    // Phone number (bold, prominent)
-    toLineY = Math.max(toLineY, boxY + 52);
-    doc.setFont(undefined, 'bold');
-    doc.setFontSize(11);
-    doc.text(`Ph: ${cust.phone || 'N/A'}`, toX + 8, toLineY);
-    doc.setFont(undefined, 'normal');
-
-    // ─── Dashed cut line ───
-    const cutY = boxY + boxH + 12;
-    doc.setDrawColor(180, 180, 180);
-    doc.setLineWidth(0.5);
-    doc.setLineDashPattern([3, 3], 0);
-    doc.line(margin, cutY, pageW - margin, cutY);
-    doc.setLineDashPattern([], 0); // Reset
-
-    doc.setFontSize(7);
-    doc.setTextColor(180, 180, 180);
-    doc.text("✂  CUT HERE — BELOW IS FOR INTERNAL REFERENCE", pageW / 2, cutY - 2, { align: "center" });
-
-    // ─── Order Items Table (below cut line) ───
-    autoTable(doc, {
-      startY: cutY + 8,
-      head: [['Product', 'Qty', 'Price', 'Subtotal']],
-      body: (order.items || []).map(item => [
-        item.name,
-        item.qty,
-        `Rs. ${item.price}`,
-        `Rs. ${item.price * item.qty}`
-      ]),
-      headStyles: { fillColor: [218, 58, 54], fontSize: 9 },
-      bodyStyles: { fontSize: 9 },
-      margin: { left: margin, right: margin },
-      columnStyles: {
-        0: { cellWidth: 'auto' },
-        1: { cellWidth: 25, halign: 'center' },
-        2: { cellWidth: 30, halign: 'right' },
-        3: { cellWidth: 35, halign: 'right', fontStyle: 'bold' }
-      }
-    });
-
-    // ─── Total bar ───
-    const tableEndY = doc.lastAutoTable.finalY + 5;
-    doc.setFillColor(218, 58, 54);
-    doc.roundedRect(margin, tableEndY, pageW - margin * 2, 14, 2, 2, 'F');
-    doc.setFontSize(12);
-    doc.setTextColor(255, 255, 255);
-    doc.setFont(undefined, 'bold');
-    doc.text(`TOTAL: Rs. ${order.total}`, pageW / 2, tableEndY + 9, { align: "center" });
-
-    doc.save(`luvbees_shipping_label_${order.id}.pdf`);
-  };
-
-  const printShippingLabel = (order) => {
-    const doc = new jsPDF();
-    const pageW = doc.internal.pageSize.getWidth();
-    const margin = 10;
-    const boxW = (pageW - margin * 3) / 2;
-    const boxH = 70;
-    const boxY = 40;
-
-    // Header
-    doc.setFillColor(218, 58, 54);
-    doc.rect(0, 0, pageW, 30, 'F');
-    doc.setFontSize(20);
-    doc.setTextColor(255, 255, 255);
-    doc.setFont(undefined, 'bold');
-    doc.text("SHIPPING LABEL", pageW / 2, 14, { align: "center" });
-    doc.setFontSize(10);
-    doc.setFont(undefined, 'normal');
-    doc.text(`Order #${order.id}  |  ${new Date(order.created_at || Date.now()).toLocaleDateString()}`, pageW / 2, 24, { align: "center" });
-
-    // FROM Box
-    const fromX = margin;
-    doc.setDrawColor(218, 58, 54);
-    doc.setLineWidth(1.5);
-    doc.roundedRect(fromX, boxY, boxW, boxH, 3, 3, 'S');
-    doc.setFillColor(218, 58, 54);
-    doc.roundedRect(fromX + 5, boxY - 5, 30, 10, 2, 2, 'F');
-    doc.setFontSize(9);
-    doc.setTextColor(255, 255, 255);
-    doc.setFont(undefined, 'bold');
-    doc.text("FROM", fromX + 20, boxY + 2, { align: "center" });
-    doc.setTextColor(0, 0, 0);
-    doc.setFontSize(14);
-    doc.text("LUVBEES", fromX + 8, boxY + 18);
-    doc.setFontSize(10);
-    doc.setFont(undefined, 'normal');
-    doc.text("GOVIND HEALTH AND WELLNESS", fromX + 8, boxY + 26);
-    doc.text("CHENNAI", fromX + 8, boxY + 33);
-    doc.setFont(undefined, 'bold');
-    doc.setFontSize(11);
-    doc.text("+918148191809", fromX + 8, boxY + 44);
-    doc.setFont(undefined, 'normal');
-    doc.setFontSize(10);
-
-    // TO Box
-    const toX = margin * 2 + boxW;
-    doc.setDrawColor(218, 58, 54);
-    doc.setLineWidth(1.5);
-    doc.roundedRect(toX, boxY, boxW, boxH, 3, 3, 'S');
-    doc.setFillColor(218, 58, 54);
-    doc.roundedRect(toX + 5, boxY - 5, 20, 10, 2, 2, 'F');
-    doc.setFontSize(9);
-    doc.setTextColor(255, 255, 255);
-    doc.setFont(undefined, 'bold');
-    doc.text("TO", toX + 15, boxY + 2, { align: "center" });
-    doc.setTextColor(0, 0, 0);
-    doc.setFontSize(14);
-    doc.text(order.customer?.name || 'N/A', toX + 8, boxY + 18);
-    doc.setFontSize(10);
-    doc.setFont(undefined, 'normal');
-    const cust = order.customer || {};
-    const toAddrLines = [];
-    if (cust.doorNo) toAddrLines.push(`${cust.doorNo}, ${cust.street1 || ''}`);
-    else if (cust.address) {
-      const words = cust.address.split(', ');
-      let currentLine = '';
-      words.forEach(word => {
-        if ((currentLine + word).length > 40) { toAddrLines.push(currentLine.trim().replace(/,\s*$/, '')); currentLine = word + ', '; }
-        else { currentLine += word + ', '; }
-      });
-      if (currentLine.trim()) toAddrLines.push(currentLine.trim().replace(/,\s*$/, ''));
-    }
-    if (cust.street2) toAddrLines.push(cust.street2);
-    if (cust.pincode && !toAddrLines.some(l => l.includes(cust.pincode))) toAddrLines.push(`PIN: ${cust.pincode}`);
-    let toLineY = boxY + 26;
-    toAddrLines.forEach(line => { doc.text(line, toX + 8, toLineY); toLineY += 6; });
-    toLineY = Math.max(toLineY, boxY + 52);
-    doc.setFont(undefined, 'bold');
-    doc.setFontSize(11);
-    doc.text(`Ph: ${cust.phone || 'N/A'}`, toX + 8, toLineY);
-
-    // Open in new tab for printing
-    const pdfBlob = doc.output('blob');
-    const pdfUrl = URL.createObjectURL(pdfBlob);
-    const printWindow = window.open(pdfUrl);
-    if (printWindow) {
-      printWindow.addEventListener('load', () => {
-        printWindow.print();
-      });
+  const runSlip = async (action, order) => {
+    try {
+      await action(order);
+    } catch (err) {
+      console.error('Shipping slip error', err);
+      alert('Could not create the shipping slip. Please try again.');
     }
   };
 
@@ -1627,7 +1397,7 @@ function AdminPanel({ products, flashnews, media, faqs, delivery, reloadData, of
                     <div className="grid md:grid-cols-2 gap-4 text-sm">
                       <div className="space-y-1">
                         <div className="font-bold uppercase text-[10px] opacity-40">Contact Details</div>
-                        <div className="opacity-70">{order.customer?.phone}</div>
+                        <div className="opacity-70">{[order.customer?.phone, order.customer?.altPhone].filter(Boolean).join(' / ')}</div>
                         <div className="opacity-70">{order.customer?.email || 'No Email'}</div>
                       </div>
                       <div className="space-y-1">
@@ -1645,8 +1415,8 @@ function AdminPanel({ products, flashnews, media, faqs, delivery, reloadData, of
                       <option>Pending</option><option>Shipped</option><option>Delivered</option>
                     </select>
                     <div className="flex gap-2 justify-end">
-                      <button onClick={() => downloadPDF(order)} title="Download Shipping Label" className="p-3 bg-[#DA3A36]/10 text-[#DA3A36] rounded-full hover:bg-[#DA3A36] hover:text-white transition shadow-sm"><Download size={18} /></button>
-                      <button onClick={() => printShippingLabel(order)} title="Print Shipping Label" className="p-3 bg-green-50 text-green-600 rounded-full hover:bg-green-600 hover:text-white transition shadow-sm"><Printer size={18} /></button>
+                      <button onClick={() => runSlip(downloadShippingSlip, order)} title="Download Shipping Label" className="p-3 bg-[#DA3A36]/10 text-[#DA3A36] rounded-full hover:bg-[#DA3A36] hover:text-white transition shadow-sm"><Download size={18} /></button>
+                      <button onClick={() => runSlip(printShippingSlip, order)} title="Print Shipping Label" className="p-3 bg-green-50 text-green-600 rounded-full hover:bg-green-600 hover:text-white transition shadow-sm"><Printer size={18} /></button>
                       <button onClick={() => deleteOrder(order.id)} className="p-3 bg-red-50 text-red-500 rounded-full hover:bg-red-500 hover:text-white transition shadow-sm"><Trash2 size={18} /></button>
                     </div>
                   </div>
