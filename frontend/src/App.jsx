@@ -16,6 +16,22 @@ import { downloadShippingSlip, printShippingSlip } from './lib/shippingSlip';
 // --- Axios Confi ---
 axios.defaults.baseURL = import.meta.env.VITE_API_BASE_URL || '';
 
+// Admin login token: kept in memory only, so closing or reloading the page signs out.
+const setAdminToken = (token) => {
+  if (token) axios.defaults.headers.common.Authorization = `Bearer ${token}`;
+  else delete axios.defaults.headers.common.Authorization;
+};
+
+// Orders are always shown in Indian time, whatever the device is set to.
+const formatOrderTime = (value) => {
+  const date = new Date(value);
+  if (!value || isNaN(date)) return 'Date not available';
+  return date.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: true
+  });
+};
+
 // --- Theme & Style Constants ---
 const THEME = {
   primaryRed: '#DA3A36',
@@ -180,6 +196,20 @@ export default function App() {
   const [ageVerified, setAgeVerified] = useState(false);
   const [showAgeGate, setShowAgeGate] = useState(true);
   const [adminLoggedIn, setAdminLoggedIn] = useState(false);
+
+  // An expired admin login returns to the login screen
+  useEffect(() => {
+    if (!adminLoggedIn) return;
+    const id = axios.interceptors.response.use(undefined, err => {
+      if (err.response?.status === 401) {
+        setAdminToken(null);
+        setAdminLoggedIn(false);
+        alert('Your admin login has expired. Please log in again.');
+      }
+      return Promise.reject(err);
+    });
+    return () => axios.interceptors.response.eject(id);
+  }, [adminLoggedIn]);
 
   useEffect(() => { if (window.location.pathname === '/admin') setView('admin'); }, []);
   useEffect(() => { window.scrollTo(0, 0); }, [view]);
@@ -1393,7 +1423,10 @@ function AdminPanel({ products, flashnews, media, faqs, delivery, reloadData, of
               <div key={order.id} className="bg-white border border-[#FED3C7] rounded-[2.5rem] p-10 shadow-sm space-y-8 relative overflow-hidden">
                 <div className="flex justify-between items-start">
                   <div className="space-y-4">
-                    <h3 className="font-serif text-3xl text-[#DA3A36] italic">{order.customer?.name}</h3>
+                    <div>
+                      <h3 className="font-serif text-3xl text-[#DA3A36] italic">{order.customer?.name}</h3>
+                      <p className="text-sm text-[#4A0404]/70 mt-1">Order #{order.id}, placed {formatOrderTime(order.created_at)}</p>
+                    </div>
                     <div className="grid md:grid-cols-2 gap-4 text-sm">
                       <div className="space-y-1">
                         <div className="font-bold uppercase text-[10px] opacity-40">Contact Details</div>
@@ -1859,7 +1892,8 @@ const AdminLoginView = ({ onLogin }) => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     try {
-      await axios.post('/api/admin/login', { user, pass });
+      const res = await axios.post('/api/admin/login', { user, pass });
+      setAdminToken(res.data.token);
       onLogin();
     } catch { alert('Invalid Credentials'); }
   };

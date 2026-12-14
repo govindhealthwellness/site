@@ -7,6 +7,7 @@ const multer = require('multer');
 const Razorpay = require('razorpay');
 const nodemailer = require('nodemailer');
 const { query: dbQuery, testConnection } = require('./db');
+const { createToken, isAdmin, requireAdmin } = require('./auth');
 
 console.log('[MAIL] SMTP Config:', {
     host: process.env.SMTP_HOST,
@@ -16,6 +17,7 @@ console.log('[MAIL] SMTP Config:', {
 
 const app = express();
 app.use(cors());
+app.use(requireAdmin);
 app.use(express.json());
 
 // Transporter Config
@@ -288,7 +290,7 @@ app.get('/admin', (req, res) => {
 app.post('/api/admin/login', (req, res) => {
     const { user, pass } = req.body;
     if (user === (process.env.ADMIN_USER || 'LUV') && pass === (process.env.ADMIN_PASS || 'bees123')) {
-        res.json({ success: true });
+        res.json({ success: true, token: createToken() });
     } else {
         res.status(401).json({ success: false, message: 'Invalid credentials' });
     }
@@ -426,7 +428,9 @@ app.post('/api/create-razorpay-order', async (req, res) => {
 
 app.get('/api/promocodes', async (req, res) => {
     try {
-        const [rows] = await dbQuery('SELECT * FROM promocodes ORDER BY created_at DESC');
+        const [rows] = await dbQuery(isAdmin(req)
+            ? 'SELECT * FROM promocodes ORDER BY created_at DESC'
+            : 'SELECT * FROM promocodes WHERE active = TRUE AND auto_apply = TRUE ORDER BY created_at DESC');
         res.json(rows);
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
