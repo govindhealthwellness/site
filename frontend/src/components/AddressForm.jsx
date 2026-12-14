@@ -92,7 +92,7 @@ export default function AddressForm({ value, onChange, errors, touched, onBlur }
 
       <fieldset className="space-y-4 min-w-0">
         <legend className="font-bold text-sm text-[#DA3A36] mb-4">Delivery address</legend>
-        <Field id="pincode" label="PIN code" hint={pinHint} error={err('pincode')}>
+        <Field id="pincode" label="PIN code" hint={pinHint} error={err('pincode') || (status === 'notfound' && pinHint)}>
           <input {...field('pincode', true)} inputMode="numeric" autoComplete="postal-code"
             onChange={e => set('pincode', e.target.value.replace(/\D/g, '').slice(0, 6))} />
         </Field>

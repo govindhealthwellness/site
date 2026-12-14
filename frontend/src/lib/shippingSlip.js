@@ -82,7 +82,7 @@ export const buildShippingSlip = async (order) => {
   const cust = order.customer || {};
   const items = order.items || [];
   const [to, logo] = await Promise.all([readAddress(cust), loadLogo()]);
-  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const doc = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
   const orderNo = `LB-${String(order.id).padStart(6, '0')}`;
   const orderDate = formatDate(new Date(order.created_at || Date.now()));
   const today = formatDate(new Date());
@@ -119,14 +119,6 @@ export const buildShippingSlip = async (order) => {
     lines.forEach((l, i) => doc.text(l, x + w / 2, firstY + i * lineStep(s), { align: 'center' }));
     doc.setTextColor(0);
   };
-
-  // Cut lines
-  doc.setDrawColor(0);
-  doc.setLineWidth(0.3);
-  doc.setLineDashPattern([1.5, 1.5], 0);
-  doc.line(HALF_W, 0, HALF_W, 297);
-  doc.line(0, HALF_H, 210, HALF_H);
-  doc.setLineDashPattern([], 0);
 
   // ───────── Shipping label ─────────
   const L = 5;
@@ -280,10 +272,21 @@ export const buildShippingSlip = async (order) => {
     }
   });
   y = doc.lastAutoTable.finalY + 4;
+  if (y > 275) { doc.addPage(); y = 14; }
   y = write('Amount in Words:', IL, y, IW, 7, { bold: true });
   y = write(amountInWords(total), IL, y, IW, 7, { bold: true });
   y = write('Payment: Prepaid (online)', IL, y + 1, IW, 7);
-  write(`For any help with this order, write to ${SELLER.email}`, IL, y + 1, IW, 6);
+  y = write(`For any help with this order, write to ${SELLER.email}`, IL, y + 1, IW, 6);
+
+  // Cut lines; a long invoice keeps the whole right side, so only the label is cut off below
+  const invoiceFits = doc.getNumberOfPages() === 1 && y < HALF_H;
+  doc.setPage(1);
+  doc.setDrawColor(0);
+  doc.setLineWidth(0.3);
+  doc.setLineDashPattern([1.5, 1.5], 0);
+  doc.line(HALF_W, 0, HALF_W, 297);
+  doc.line(0, HALF_H, invoiceFits ? 210 : HALF_W, HALF_H);
+  doc.setLineDashPattern([], 0);
 
   return { doc, orderNo };
 };
