@@ -98,9 +98,9 @@ app.get('/api/health', async (req, res) => {
         await testConnection();
         res.json({
             status: 'ok',
-            database: 'MySQL connected',
+            database: 'PostgreSQL connected',
             env: {
-                hasDbPassword: !!process.env.DB_PASSWORD,
+                hasDatabaseUrl: !!process.env.DATABASE_URL,
                 hasCloudinary: !!process.env.CLOUDINARY_CLOUD_NAME,
                 hasRazorpay: !!process.env.RAZORPAY_KEY_ID
             }
@@ -108,7 +108,7 @@ app.get('/api/health', async (req, res) => {
     } catch (error) {
         res.status(500).json({
             status: 'error',
-            database: 'MySQL connection failed',
+            database: 'PostgreSQL connection failed',
             error: error.message,
             code: error.code
         });
@@ -120,7 +120,7 @@ app.get('/api/health', async (req, res) => {
 // Products
 app.get('/api/products', async (req, res) => {
     try {
-        const [rows] = await dbQuery('SELECT * FROM products');
+        const [rows] = await dbQuery('SELECT * FROM products ORDER BY id');
         const products = rows.map(p => {
             // Parse categories: support both old single-string and new JSON array format
             let categories = [];
@@ -157,11 +157,11 @@ app.post('/api/products', async (req, res) => {
         // Support both new 'categories' array and old 'category' string
         const cats = categories || (category ? [category] : []);
         const catsJson = JSON.stringify(cats);
-        const [result] = await dbQuery(
-            'INSERT INTO products (name, price, regularPrice, description, imageUrl, category, categories, active, label) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        const [rows] = await dbQuery(
+            'INSERT INTO products (name, price, "regularPrice", description, "imageUrl", category, categories, active, label) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id',
             [name, price, regularPrice, description, imageUrl, cats[0] || '', catsJson, active, label || null]
         );
-        res.json({ id: result.insertId, ...req.body, categories: cats });
+        res.json({ id: rows[0].id, ...req.body, categories: cats });
     } catch (err) {
         console.error('[API] Error creating product:', err);
         res.status(500).json({ error: err.message });
@@ -175,7 +175,7 @@ app.put('/api/products/:id', async (req, res) => {
         const cats = categories || (category ? [category] : []);
         const catsJson = JSON.stringify(cats);
         await dbQuery(
-            'UPDATE products SET name=?, price=?, regularPrice=?, description=?, imageUrl=?, category=?, categories=?, active=?, label=? WHERE id=?',
+            'UPDATE products SET name=$1, price=$2, "regularPrice"=$3, description=$4, "imageUrl"=$5, category=$6, categories=$7, active=$8, label=$9 WHERE id=$10',
             [name, price, regularPrice, description, imageUrl, cats[0] || '', catsJson, active, label || null, req.params.id]
         );
         res.json({ success: true });
@@ -187,7 +187,7 @@ app.put('/api/products/:id', async (req, res) => {
 
 app.delete('/api/products/:id', async (req, res) => {
     try {
-        await dbQuery('DELETE FROM products WHERE id = ?', [req.params.id]);
+        await dbQuery('DELETE FROM products WHERE id = $1', [req.params.id]);
         res.json({ success: true });
     } catch (err) {
         console.error('[API] Error deleting product:', err);
@@ -215,7 +215,7 @@ app.post('/api/products/remove-category', async (req, res) => {
             if (cats.includes(categoryId)) {
                 const newCats = cats.filter(c => c !== categoryId);
                 await dbQuery(
-                    'UPDATE products SET categories=?, category=? WHERE id=?',
+                    'UPDATE products SET categories=$1, category=$2 WHERE id=$3',
                     [JSON.stringify(newCats), newCats[0] || '', p.id]
                 );
                 updated++;
@@ -231,10 +231,10 @@ app.post('/api/products/remove-category', async (req, res) => {
 // Configs (General getter/setter)
 app.get('/api/configs/:key', async (req, res) => {
     try {
-        const [rows] = await dbQuery('SELECT value FROM configs WHERE key_name = ?', [req.params.key]);
+        const [rows] = await dbQuery('SELECT value FROM configs WHERE key_name = $1', [req.params.key]);
         if (rows.length > 0) {
             let val = rows[0].value;
-            // MySQL JSON columns return objects directly
+            // JSONB columns return objects directly
             res.json(val);
         } else {
             res.status(404).json({ error: 'Config not found' });
@@ -251,8 +251,8 @@ app.post('/api/configs/:key', async (req, res) => {
         const value = JSON.stringify(req.body);
 
         await dbQuery(
-            'INSERT INTO configs (key_name, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = ?',
-            [key, value, value]
+            'INSERT INTO configs (key_name, value) VALUES ($1, $2) ON CONFLICT (key_name) DO UPDATE SET value = EXCLUDED.value',
+            [key, value]
         );
 
         res.json({ success: true });
@@ -336,15 +336,15 @@ app.post('/api/orders', async (req, res) => {
         // Use whichever is provided
         const customerData = customer || customer_info;
 
-        const [result] = await dbQuery(
-            'INSERT INTO orders (customer_info, items, subtotal, shipCost, total, status) VALUES (?, ?, ?, ?, ?, ?)',
+        const [rows] = await dbQuery(
+            'INSERT INTO orders (customer_info, items, subtotal, "shipCost", total, status) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
             [JSON.stringify(customerData), JSON.stringify(items), subtotal, shipCost, total, status]
         );
 
-        const newOrder = { id: result.insertId, customer: customerData, items, total };
+        const newOrder = { id: rows[0].id, customer: customerData, items, total };
         await sendOrderEmail(newOrder); // Await for serverless stability
 
-        res.json({ id: result.insertId, ...req.body });
+        res.json({ id: rows[0].id, ...req.body });
     } catch (err) {
         console.error('[API] Error creating order:', err);
         res.status(500).json({ error: err.message });
@@ -354,7 +354,7 @@ app.post('/api/orders', async (req, res) => {
 app.put('/api/orders/:id/status', async (req, res) => {
     try {
         const { status } = req.body;
-        await dbQuery('UPDATE orders SET status = ? WHERE id = ?', [status, req.params.id]);
+        await dbQuery('UPDATE orders SET status = $1 WHERE id = $2', [status, req.params.id]);
         res.json({ success: true });
     } catch (err) {
         console.error('[API] Error updating order status:', err);
@@ -364,7 +364,7 @@ app.put('/api/orders/:id/status', async (req, res) => {
 
 app.delete('/api/orders/:id', async (req, res) => {
     try {
-        await dbQuery('DELETE FROM orders WHERE id = ?', [req.params.id]);
+        await dbQuery('DELETE FROM orders WHERE id = $1', [req.params.id]);
         res.json({ success: true });
     } catch (err) {
         console.error('[API] Error deleting order:', err);
@@ -391,41 +391,6 @@ app.post('/api/create-razorpay-order', async (req, res) => {
 
 // --- Promo Codes API ---
 
-// Init Table
-// Init Table
-(async () => {
-    try {
-        await dbQuery(`
-            CREATE TABLE IF NOT EXISTS promocodes (
-                id INT AUTO_INCREMENT PRIMARY KEY,
-                code VARCHAR(50) UNIQUE NOT NULL,
-                type ENUM('flat', 'percent') NOT NULL,
-                value DECIMAL(10,2) NOT NULL,
-                active BOOLEAN DEFAULT TRUE,
-                auto_apply BOOLEAN DEFAULT FALSE,
-                min_order_value DECIMAL(10,2) DEFAULT 0,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        `);
-        // Ensure new columns exist for existing tables
-        try { await dbQuery("ALTER TABLE promocodes ADD COLUMN auto_apply BOOLEAN DEFAULT FALSE"); } catch (e) { }
-        try { await dbQuery("ALTER TABLE promocodes ADD COLUMN min_order_value DECIMAL(10,2) DEFAULT 0"); } catch (e) { }
-        // Ensure label column exists on products table
-        try { await dbQuery("ALTER TABLE products ADD COLUMN label VARCHAR(50) DEFAULT NULL"); } catch (e) { }
-        // Add categories column (JSON array) for multi-category support
-        try { await dbQuery("ALTER TABLE products ADD COLUMN categories TEXT DEFAULT NULL"); } catch (e) { }
-        // Migrate existing single category values to categories JSON array
-        try {
-            const [prods] = await dbQuery("SELECT id, category, categories FROM products WHERE categories IS NULL AND category IS NOT NULL AND category != ''");
-            for (const p of prods) {
-                await dbQuery('UPDATE products SET categories=? WHERE id=?', [JSON.stringify([p.category]), p.id]);
-            }
-            if (prods.length > 0) console.log(`[DB] Migrated ${prods.length} products to multi-category format`);
-        } catch (e) { console.error('[DB] Category migration error:', e.message); }
-        console.log('[DB] Promocodes table verified');
-    } catch (e) { console.error('[DB] Failed to init promocodes table', e); }
-})();
-
 app.get('/api/promocodes', async (req, res) => {
     try {
         const [rows] = await dbQuery(isAdmin(req)
@@ -439,7 +404,7 @@ app.post('/api/promocodes', async (req, res) => {
     const { code, type, value, auto_apply = false, min_order_value = 0 } = req.body;
     try {
         await dbQuery(
-            'INSERT INTO promocodes (code, type, value, auto_apply, min_order_value) VALUES (?, ?, ?, ?, ?)',
+            'INSERT INTO promocodes (code, type, value, auto_apply, min_order_value) VALUES ($1, $2, $3, $4, $5)',
             [code.toUpperCase(), type, value, auto_apply, min_order_value]
         );
         res.json({ success: true });
@@ -448,7 +413,7 @@ app.post('/api/promocodes', async (req, res) => {
 
 app.delete('/api/promocodes/:id', async (req, res) => {
     try {
-        await dbQuery('DELETE FROM promocodes WHERE id = ?', [req.params.id]);
+        await dbQuery('DELETE FROM promocodes WHERE id = $1', [req.params.id]);
         res.json({ success: true });
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -456,7 +421,7 @@ app.delete('/api/promocodes/:id', async (req, res) => {
 app.post('/api/verify-promo', async (req, res) => {
     const { code } = req.body;
     try {
-        const [rows] = await dbQuery('SELECT * FROM promocodes WHERE code = ? AND active = TRUE', [code.toUpperCase()]);
+        const [rows] = await dbQuery('SELECT * FROM promocodes WHERE code = $1 AND active = TRUE', [code.toUpperCase()]);
         if (rows.length > 0) {
             res.json({ valid: true, type: rows[0].type, value: rows[0].value, code: rows[0].code });
         } else {

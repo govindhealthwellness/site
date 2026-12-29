@@ -1,89 +1,46 @@
-const mysql = require('mysql2/promise');
+const { Pool } = require('pg');
 require('dotenv').config();
 
 let pool = null;
 
-// Create MySQL connection pool with optimized settings for Vercel serverless
-function createPool() {
+function getPool() {
     if (pool) return pool;
 
-    const config = {
-        host: process.env.DB_HOST || 'luvbees-govindhealthwellness.d.aivencloud.com',
-        port: parseInt(process.env.DB_PORT || '12252', 10),
-        user: process.env.DB_USER || 'avnadmin',
-        password: process.env.DB_PASSWORD,
-        database: process.env.DB_NAME || 'defaultdb',
-        ssl: {
-            rejectUnauthorized: false,
-            minVersion: 'TLSv1.2'
-        },
-        waitForConnections: true,
-        connectionLimit: 5,
-        queueLimit: 0,
-        connectTimeout: 20000,
-        enableKeepAlive: true,
-        keepAliveInitialDelay: 10000,
-        charset: 'utf8mb4'
-    };
+    if (!process.env.DATABASE_URL) {
+        throw new Error('DATABASE_URL environment variable is required');
+    }
 
-    console.log('[DB] Creating MySQL pool with config:', {
-        host: config.host,
-        port: config.port,
-        user: config.user,
-        database: config.database,
-        hasPassword: !!config.password,
-        ssl: 'enabled'
+    // pg lets sslmode in the URL override the ssl option below, so take it out.
+    const url = new URL(process.env.DATABASE_URL);
+    url.searchParams.delete('sslmode');
+
+    pool = new Pool({
+        connectionString: url.toString(),
+        // Encrypted, but Aiven signs with its own CA, so the certificate is not verified.
+        ssl: { rejectUnauthorized: false },
+        // The database allows 20 connections in total and every serverless instance has its own pool.
+        max: 2,
+        idleTimeoutMillis: 5000,
+        connectionTimeoutMillis: 20000
     });
-
-    if (!config.password) {
-        console.error('[DB] ERROR: DB_PASSWORD is not set in environment variables!');
-        throw new Error('DB_PASSWORD environment variable is required');
-    }
-
-    pool = mysql.createPool(config);
+    // Without a listener, a dropped idle connection would crash the process.
+    pool.on('error', (error) => console.error('[DB] Idle connection error:', error.message));
     return pool;
 }
 
-// Get connection pool (creates if doesn't exist)
-async function getPool() {
-    if (!pool) {
-        createPool();
-    }
-    return pool;
-}
-
-// Test connection with detailed error reporting
 async function testConnection() {
-    try {
-        const testPool = await getPool();
-        console.log('[DB] Testing MySQL connection...');
-        const connection = await testPool.getConnection();
-        console.log('[DB] ✓ MySQL connection successful!');
-        connection.release();
-        return true;
-    } catch (error) {
-        console.error('[DB] ✗ MySQL connection failed!');
-        console.error('[DB] Error code:', error.code);
-        console.error('[DB] Error message:', error.message);
-        console.error('[DB] Error stack:', error.stack);
-        console.error('[DB] SQL State:', error.sqlState);
-        console.error('[DB] Errno:', error.errno);
-        throw error;
-    }
+    await getPool().query('SELECT 1');
+    return true;
 }
 
-// Query wrapper with error handling
+// Resolves to [rows]
 async function query(sql, params = []) {
-    const queryPool = await getPool();
-
     try {
-        console.log('[DB] Executing query:', sql.substring(0, 100) + (sql.length > 100 ? '...' : ''));
-        const result = await queryPool.query(sql, params);
-        return result;
+        const result = await getPool().query(sql, params);
+        return [result.rows];
     } catch (error) {
-        console.error('[DB] Query error:', error.message);
+        console.error('[DB] Query error:', error.code, error.message);
         console.error('[DB] Failed query:', sql);
-        console.error('[DB] Query params:', params);
         throw error;
     }
 }

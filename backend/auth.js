@@ -4,7 +4,7 @@ const TOKEN_HOURS = 12;
 
 // Serverless instances share no memory, so the signing key comes from settings they all have.
 // Changing ADMIN_PASS (or ADMIN_TOKEN_SECRET) signs every admin out.
-const keySource = process.env.ADMIN_TOKEN_SECRET || process.env.DB_PASSWORD;
+const keySource = process.env.ADMIN_TOKEN_SECRET || process.env.DATABASE_URL;
 const key = keySource
     ? crypto.createHash('sha256').update(`luvbees-admin|${keySource}|${process.env.ADMIN_PASS || ''}`).digest()
     : crypto.randomBytes(32);
